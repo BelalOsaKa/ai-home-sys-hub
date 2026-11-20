@@ -1,0 +1,189 @@
+// AI Home Sys — Team Research Hub
+require('./env');
+const path = require('path');
+const crypto = require('crypto');
+const express = require('express');
+const cookieParser = require('cookie-parser');
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+const multer = require('multer');
+const { q, migrate } = require('./db');
+const svc = require('./service');
+const ai = require('./ai');
+const { mountMcp } = require('./mcp');
+
+const PORT = process.env.PORT || 3000;
+const JWT_SECRET = process.env.JWT_SECRET || (() => {
+  console.warn('JWT_SECRET not set — using a random one (everyone is logged out on restart).');
+  return crypto.randomBytes(32).toString('hex');
+})();
+const INVITE_CODE = process.env.TEAM_INVITE_CODE || '';
+const MAX_FILE_MB = Number(process.env.MAX_FILE_MB || 20);
+const COLORS = ['#6366f1', '#ec4899', '#10b981', '#f59e0b', '#06b6d4', '#ef4444', '#8b5cf6', '#84cc16'];
+
+const app = express();
+app.set('trust proxy', 1);
+app.use(express.json({ limit: '1mb' }));
+app.use(cookieParser());
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE_MB * 1024 * 1024 } });
+
+const newApiKey = () => 'hub_' + crypto.randomBytes(24).toString('hex');
+const publicUser = (u) => ({ id: u.id, name: u.name, email: u.email, role: u.role, color: u.color });
+
+function setSession(res, user) {
+  const token = jwt.sign({ uid: user.id }, JWT_SECRET, { expiresIn: '30d' });
+  res.cookie('token', token, {
+    httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', maxAge: 30 * 864e5,
+  });
+}
+
+async function auth(req, res, next) {
+  try {
+    const { uid } = jwt.verify(req.cookies.token || '', JWT_SECRET);
+    const { rows } = await q(`SELECT * FROM users WHERE id=$1`, [uid]);
+    if (!rows[0]) throw new Error('no user');
+    req.user = rows[0];
+    next();
+  } catch {
+    res.status(401).json({ error: 'Please log in' });
+  }
+}
+
+const wrap = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch((e) => {
+  if (!e.status) console.error(e);
+  res.status(e.status || 500).json({ error: e.status ? e.message : 'Server error' });
+});
+
+// ---------- Auth ----------
+app.get('/api/setup', wrap(async (req, res) => {
+  const { rows } = await q(`SELECT count(*)::int AS n FROM users`);
+  res.json({ hasUsers: rows[0].n > 0, inviteRequired: Boolean(INVITE_CODE), ai: ai.enabled() });
+}));
+
+app.post('/api/register', wrap(async (req, res) => {
+  const { name, email, password, invite } = req.body || {};
+  if (INVITE_CODE && invite !== INVITE_CODE) throw svc.httpErr(403, 'Wrong team invite code');
+  if (!name || !email || !password) throw svc.httpErr(400, 'Name, email and password are required');
+  if (String(password).length < 6) throw svc.httpErr(400, 'Password must be at least 6 characters');
+  const count = (await q(`SELECT count(*)::int AS n FROM users`)).rows[0].n;
+  if (count >= Number(process.env.MAX_MEMBERS || 12)) throw svc.httpErr(403, 'The team is full');
+  const exists = await q(`SELECT 1 FROM users WHERE lower(email)=lower($1)`, [email]);
+  if (exists.rowCount) throw svc.httpErr(409, 'This email is already registered');
+  const { rows } = await q(`INSERT INTO users(name,email,password_hash,role,api_key,color) VALUES($1,$2,$3,$4,$5,$6) RETURNING *`,
+    [String(name).trim().slice(0, 60), String(email).trim().toLowerCase(), await bcrypt.hash(password, 10),
+      count === 0 ? 'admin' : 'member', newApiKey(), COLORS[count % COLORS.length]]);
+  await q(`INSERT INTO activity(user_id,action) VALUES($1,'joined')`, [rows[0].id]);
+  svc.bus.emit('event', { event: 'member', by: rows[0].name });
+  setSession(res, rows[0]);
+  res.json(publicUser(rows[0]));
+}));
+
+app.post('/api/login', wrap(async (req, res) => {
+  const { email, password } = req.body || {};
+  const { rows } = await q(`SELECT * FROM users WHERE lower(email)=lower($1)`, [String(email || '').trim()]);
+  if (!rows[0] || !(await bcrypt.compare(String(password || ''), rows[0].password_hash))) {
+    throw svc.httpErr(401, 'Wrong email or password');
+  }
+  setSession(res, rows[0]);
+  res.json(publicUser(rows[0]));
+}));
+
+app.post('/api/logout', (req, res) => { res.clearCookie('token'); res.json({ ok: true }); });
+
+app.get('/api/me', auth, (req, res) => res.json({ ...publicUser(req.user), ai: ai.enabled() }));
+
+app.get('/api/me/mcp', auth, (req, res) => {
+  const base = process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
+  res.json({ url: `${base}/mcp?key=${req.user.api_key}`, key: req.user.api_key });
+});
+
+app.post('/api/me/mcp/rotate', auth, wrap(async (req, res) => {
+  const key = newApiKey();
+  await q(`UPDATE users SET api_key=$2 WHERE id=$1`, [req.user.id, key]);
+  res.json({ ok: true });
+}));
+
+app.post('/api/me/password', auth, wrap(async (req, res) => {
+  const { current, next } = req.body || {};
+  if (!(await bcrypt.compare(String(current || ''), req.user.password_hash))) throw svc.httpErr(400, 'Current password is wrong');
+  if (String(next || '').length < 6) throw svc.httpErr(400, 'New password must be at least 6 characters');
+  await q(`UPDATE users SET password_hash=$2 WHERE id=$1`, [req.user.id, await bcrypt.hash(next, 10)]);
+  res.json({ ok: true });
+}));
+
+// Admin: reset a member's password (returns a temporary one)
+app.post('/api/members/:id/reset-password', auth, wrap(async (req, res) => {
+  if (req.user.role !== 'admin') throw svc.httpErr(403, 'Admins only');
+  const temp = crypto.randomBytes(5).toString('hex');
+  const r = await q(`UPDATE users SET password_hash=$2 WHERE id=$1`, [req.params.id, await bcrypt.hash(temp, 10)]);
+  if (!r.rowCount) throw svc.httpErr(404, 'Member not found');
+  res.json({ tempPassword: temp });
+}));
+
+// ---------- Content ----------
+app.get('/api/items', auth, wrap(async (req, res) => res.json(await svc.listItems(req.query))));
+app.get('/api/items/:id', auth, wrap(async (req, res) => res.json(await svc.getItem(Number(req.params.id), req.user.id))));
+
+const parseBody = (req) => {
+  const b = { ...req.body };
+  for (const k of ['tags', 'disabilities']) if (typeof b[k] === 'string' && b[k].startsWith('[')) b[k] = JSON.parse(b[k]);
+  return b;
+};
+app.post('/api/items', auth, upload.single('file'), wrap(async (req, res) =>
+  res.json(await svc.createItem(req.user, parseBody(req), req.file))));
+app.put('/api/items/:id', auth, upload.single('file'), wrap(async (req, res) =>
+  res.json(await svc.updateItem(req.user, Number(req.params.id), parseBody(req), req.file))));
+app.delete('/api/items/:id', auth, wrap(async (req, res) => {
+  await svc.deleteItem(req.user, Number(req.params.id)); res.json({ ok: true });
+}));
+app.post('/api/items/:id/comments', auth, wrap(async (req, res) => {
+  await svc.addComment(req.user, Number(req.params.id), req.body.body); res.json({ ok: true });
+}));
+app.post('/api/items/:id/vote', auth, wrap(async (req, res) => res.json({ voted: await svc.toggleVote(req.user, Number(req.params.id)) })));
+app.post('/api/items/:id/resummarize', auth, wrap(async (req, res) => {
+  if (!ai.enabled()) throw svc.httpErr(400, 'AI is not configured yet (GEMINI_API_KEY missing)');
+  ai.enqueueSummary(Number(req.params.id)); res.json({ ok: true });
+}));
+
+app.get('/api/items/:id/file', auth, wrap(async (req, res) => {
+  const { rows } = await q(`SELECT f.mime, f.data, i.file_name FROM files f JOIN items i ON i.id=f.item_id WHERE f.item_id=$1`, [req.params.id]);
+  if (!rows[0]) throw svc.httpErr(404, 'No file');
+  res.setHeader('Content-Type', rows[0].mime);
+  res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(rows[0].file_name || 'file')}"`);
+  res.send(rows[0].data);
+}));
+
+app.get('/api/activity', auth, wrap(async (req, res) => res.json(await svc.activityFeed(Number(req.query.limit) || 60))));
+app.get('/api/members', auth, wrap(async (req, res) => res.json(await svc.members())));
+app.get('/api/stats', auth, wrap(async (req, res) => res.json(await svc.stats())));
+app.get('/api/digests', auth, wrap(async (req, res) => res.json(await svc.latestDigests())));
+app.post('/api/digests', auth, wrap(async (req, res) => res.json(await svc.makeDigest(req.user, req.body.days || 7))));
+
+// ---------- Live updates (Server-Sent Events) ----------
+app.get('/api/events', auth, (req, res) => {
+  res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+  res.flushHeaders();
+  res.write('retry: 5000\n\n');
+  const send = (e) => res.write(`data: ${JSON.stringify(e)}\n\n`);
+  svc.bus.on('event', send);
+  const ping = setInterval(() => res.write(': ping\n\n'), 25000);
+  req.on('close', () => { clearInterval(ping); svc.bus.off('event', send); });
+});
+
+// ---------- MCP server for Claude ----------
+mountMcp(app);
+
+// ---------- Web app ----------
+app.get('/healthz', (req, res) => res.send('ok'));
+app.use(express.static(path.join(__dirname, 'public'), { maxAge: '1h' }));
+app.get(/^\/(?!api|mcp).*/, (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
+
+app.use((err, req, res, next) => {
+  if (err instanceof multer.MulterError) return res.status(400).json({ error: `File too large (max ${MAX_FILE_MB} MB)` });
+  console.error(err);
+  res.status(500).json({ error: 'Server error' });
+});
+
+migrate().then(() => {
+  app.listen(PORT, () => console.log(`Hub running on http://localhost:${PORT}  (AI summaries: ${ai.enabled() ? 'on' : 'off'})`));
+}).catch((e) => { console.error('Database setup failed:', e.message); process.exit(1); });
