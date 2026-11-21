@@ -18,12 +18,21 @@ const JWT_SECRET = process.env.JWT_SECRET || (() => {
   return crypto.randomBytes(32).toString('hex');
 })();
 const INVITE_CODE = process.env.TEAM_INVITE_CODE || '';
-const MAX_FILE_MB = Number(process.env.MAX_FILE_MB || 20);
+const SERVERLESS = Boolean(process.env.VERCEL);
+// Vercel limits request bodies to ~4.5 MB, so uploads are capped lower there
+const MAX_FILE_MB = Number(process.env.MAX_FILE_MB || (SERVERLESS ? 4 : 20));
 const COLORS = ['#6366f1', '#ec4899', '#10b981', '#f59e0b', '#06b6d4', '#ef4444', '#8b5cf6', '#84cc16'];
 
 const app = express();
 app.set('trust proxy', 1);
 app.use(express.json({ limit: '1mb' }));
+
+// Create tables once per server start (on Vercel: once per cold start)
+let ready;
+app.use((req, res, next) => {
+  ready = ready || migrate();
+  ready.then(() => next(), (e) => { ready = null; console.error('Database setup failed:', e.message); res.status(500).json({ error: 'Database unavailable' }); });
+});
 app.use(cookieParser());
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE_MB * 1024 * 1024 } });
 
@@ -57,7 +66,7 @@ const wrap = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch((e) => {
 // ---------- Auth ----------
 app.get('/api/setup', wrap(async (req, res) => {
   const { rows } = await q(`SELECT count(*)::int AS n FROM users`);
-  res.json({ hasUsers: rows[0].n > 0, inviteRequired: Boolean(INVITE_CODE), ai: ai.enabled() });
+  res.json({ hasUsers: rows[0].n > 0, inviteRequired: Boolean(INVITE_CODE), ai: ai.enabled(), live: !SERVERLESS, maxFileMb: MAX_FILE_MB });
 }));
 
 app.post('/api/register', wrap(async (req, res) => {
@@ -90,7 +99,22 @@ app.post('/api/login', wrap(async (req, res) => {
 
 app.post('/api/logout', (req, res) => { res.clearCookie('token'); res.json({ ok: true }); });
 
-app.get('/api/me', auth, (req, res) => res.json({ ...publicUser(req.user), ai: ai.enabled() }));
+app.get('/api/me', auth, (req, res) => res.json({ ...publicUser(req.user), ai: ai.enabled(), live: !SERVERLESS, maxFileMb: MAX_FILE_MB }));
+
+// Cheap "anything new?" check used for polling (works everywhere, required on Vercel)
+app.get('/api/pulse', auth, wrap(async (req, res) => {
+  const since = Number(req.query.since) || 0;
+  const { rows } = await q(`SELECT
+      (SELECT coalesce(max(id),0) FROM activity) AS act,
+      (SELECT coalesce(max(id),0) FROM digests) AS dig,
+      (SELECT count(*) FROM items WHERE ai_status='pending')::int AS pending,
+      (SELECT coalesce(max(extract(epoch from updated_at)),0) FROM items)::float8 AS upd`);
+  const p = rows[0];
+  const recent = since ? (await q(`SELECT a.id, a.action, a.item_id, u.name AS user_name, i.title AS item_title, i.type AS item_type
+    FROM activity a LEFT JOIN users u ON u.id=a.user_id LEFT JOIN items i ON i.id=a.item_id
+    WHERE a.id > $1 ORDER BY a.id LIMIT 20`, [since])).rows : [];
+  res.json({ ...p, recent });
+}));
 
 app.get('/api/me/mcp', auth, (req, res) => {
   const base = process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
@@ -184,6 +208,11 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: 'Server error' });
 });
 
-migrate().then(() => {
-  app.listen(PORT, () => console.log(`Hub running on http://localhost:${PORT}  (AI summaries: ${ai.enabled() ? 'on' : 'off'})`));
-}).catch((e) => { console.error('Database setup failed:', e.message); process.exit(1); });
+module.exports = app;
+
+if (require.main === module) {
+  migrate().then(() => {
+    ready = Promise.resolve();
+    app.listen(PORT, () => console.log(`Hub running on http://localhost:${PORT}  (AI summaries: ${ai.enabled() ? 'on' : 'off'})`));
+  }).catch((e) => { console.error('Database setup failed:', e.message); process.exit(1); });
+}

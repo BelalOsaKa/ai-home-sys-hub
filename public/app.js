@@ -3,6 +3,7 @@
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const an = (w) => (/^[aeiou]/i.test(w) ? `an ${w}` : `a ${w}`);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 const TYPES = {
@@ -172,7 +173,7 @@ function render() {
 
 async function logout() {
   await api('/api/logout', { method: 'POST' }).catch(() => {});
-  state.me = null; es?.close(); render();
+  state.me = null; es?.close(); clearInterval(pollTimer); render();
 }
 
 const VIEWS = { today: viewToday, papers: () => viewList('paper'), ideas: () => viewList('idea'), notes: () => viewList('note'), tasks: viewTasks, digest: viewDigest, team: viewTeam, more: viewMore };
@@ -375,7 +376,7 @@ const ACTION = { created: 'added', edited: 'edited', status: 'moved', commented:
 function feedLi(a, fresh) {
   const what = a.item_id ? `<button data-open="${a.item_id}">${esc(a.item_title || 'an item')}</button>` : (a.action === 'deleted' ? `“${esc(a.detail)}”` : '');
   const extra = a.action === 'status' && a.detail ? ` to ${esc(STATUS_LABEL[a.detail] || a.detail)}` : '';
-  const type = a.item_type && a.action === 'created' ? ` a ${TYPES[a.item_type].one.toLowerCase()}:` : '';
+  const type = a.item_type && a.action === 'created' ? ` ${an(TYPES[a.item_type].one.toLowerCase())}:` : '';
   return `<li class="${fresh ? 'fresh' : ''}">${avatar(a.user_name, a.user_color)}<div><b>${esc(a.user_name || 'Someone')}</b> ${ACTION[a.action] || a.action}${type} ${what}${extra}<time datetime="${a.created_at}">${ago(a.created_at)}</time></div></li>`;
 }
 function bindFeed(root) { bindOpen(root); }
@@ -469,7 +470,7 @@ function openForm(type, item) {
     $('#fields', d).innerHTML = `
       <label>Title<input type="text" name="title" required maxlength="300" value="${esc(it.title || '')}" placeholder="${{ paper: 'e.g. Vision-based fall detection with CNNs', idea: 'e.g. Eye-blink control for users who cannot move', note: 'e.g. Meeting 21 Nov: chose the fall detection dataset', task: 'e.g. Compare 3 fall detection datasets' }[t]}"></label>
       ${t === 'paper' ? `<label>Link<span class="hint">DOI, arXiv, Google Scholar, GitHub…</span><input type="url" name="url" value="${esc(it.url || '')}" placeholder="https://"></label>
-        <label>PDF file<span class="hint">${it.file_name ? `Current: ${esc(it.file_name)}. Choose a file to replace it.` : 'Optional, up to 20 MB. The AI reads it to write the summary.'}</span><input type="file" name="file" accept="application/pdf,.pdf"></label>` : ''}
+        <label>PDF file<span class="hint">${it.file_name ? `Current: ${esc(it.file_name)}. Choose a file to replace it.` : `Optional, up to ${state.me.maxFileMb || 20} MB. The AI reads it to write the summary.`}</span><input type="file" name="file" accept="application/pdf,.pdf"></label>` : ''}
       <label>${bodyLabel}<textarea name="body">${esc(it.body || '')}</textarea></label>
       ${t === 'task' ? `<div class="two"><label>Assigned to<select name="assignee_id"><option value="">Nobody yet</option>${state.members.map((m) => `<option value="${m.id}" ${it.assignee_id === m.id ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select></label>
         <label>Due date<input type="date" name="due_date" value="${it.due_date ? String(it.due_date).slice(0, 10) : ''}"></label></div>` : ''}
@@ -508,7 +509,12 @@ function openForm(type, item) {
     if (form.due_date) fd.set('due_date', form.due_date.value);
     fd.set('tags', JSON.stringify(form.tags.value.split(',').map((s) => s.trim()).filter(Boolean)));
     fd.set('disabilities', JSON.stringify($$('[data-dis][aria-pressed=true]', d).map((b) => b.dataset.dis)));
-    if (form.file?.files[0]) fd.set('file', form.file.files[0]);
+    const file = form.file?.files[0];
+    if (file && file.size > (state.me.maxFileMb || 20) * 1024 * 1024) {
+      $('#formErr', d).textContent = `That PDF is ${(file.size / 1048576).toFixed(1)} MB; the limit is ${state.me.maxFileMb} MB. Add the link instead, or compress the PDF.`;
+      return;
+    }
+    if (file) fd.set('file', file);
     const btn = $('button[type=submit]', d); btn.disabled = true; btn.textContent = 'Saving…';
     try {
       const saved = await api(editing ? `/api/items/${it.id}` : '/api/items', { method: editing ? 'PUT' : 'POST', body: fd });
@@ -521,9 +527,43 @@ function openForm(type, item) {
 }
 
 // ---------- live updates ----------
-let es; let refreshTimer;
+// Instant push (Server-Sent Events) when the server supports it, plus a light poll that
+// works everywhere (on Vercel the poll is the only channel).
+let es; let refreshTimer; let pollTimer; let pulse = null;
+
+function scheduleRefresh(itemId) {
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(async () => {
+    await loadShared().catch(() => {});
+    $$('.nav .count').forEach((c, idx) => { const k = COUNT_KEY[NAV.filter(([n]) => COUNT_KEY[n])[idx]?.[0]]; if (k) c.textContent = state.stats[k] ?? ''; });
+    if (!$('#view input.search:focus') && !document.querySelector('#view textarea:focus, #view select:focus')) renderView();
+    renderSideFeed();
+    const d = dlg;
+    if (state.openId && d?.open && !$('#itemForm') && !$('#cBody:focus') && (itemId === undefined || itemId === state.openId)) openItem(state.openId);
+  }, 400);
+}
+
+const ACTION_TOAST = { created: (a) => `${a.user_name} added ${an(a.item_type || 'item')}: ${a.item_title}`, commented: (a) => `${a.user_name} commented on ${a.item_title}`, joined: (a) => `${a.user_name} joined the hub` };
+
+async function poll() {
+  try {
+    const p = await api(`/api/pulse${pulse ? `?since=${pulse.act}` : ''}`);
+    if (pulse) {
+      (p.recent || []).forEach((a) => { if (a.user_name && a.user_name !== state.me.name && ACTION_TOAST[a.action] && !state.me.live) toast(ACTION_TOAST[a.action](a)); });
+      if (p.dig !== pulse.dig && !state.me.live) toast('A new digest was published');
+      if (p.act !== pulse.act || p.dig !== pulse.dig || p.pending !== pulse.pending || p.upd !== pulse.upd) scheduleRefresh();
+    }
+    pulse = p;
+    if (!state.me.live) setLive(true);
+  } catch { if (!state.me.live) setLive(false); }
+}
+
 function connectLive() {
-  es?.close();
+  es?.close(); clearInterval(pollTimer); pulse = null;
+  poll();
+  pollTimer = setInterval(() => { if (!document.hidden) poll(); }, state.me.live ? 20000 : 6000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && state.me) poll(); });
+  if (!state.me.live) return;
   es = new EventSource('/api/events');
   es.onopen = () => { setLive(true); };
   es.onerror = () => { setLive(false); };
@@ -531,21 +571,12 @@ function connectLive() {
     const e = JSON.parse(m.data);
     const mine = e.by === state.me?.name;
     if (!mine && e.by) {
-      if (e.event === 'item' && e.action === 'created') toast(`${e.by} added a ${e.type}: ${e.title}`);
+      if (e.event === 'item' && e.action === 'created') toast(`${e.by} added ${an(e.type)}: ${e.title}`);
       else if (e.event === 'item' && e.action === 'commented') toast(`${e.by} commented on ${e.title}`);
       else if (e.event === 'digest') toast(`${e.by} published a new digest`);
       else if (e.event === 'member') toast(`${e.by} joined the hub`);
     }
-    clearTimeout(refreshTimer);
-    refreshTimer = setTimeout(async () => {
-      await loadShared().catch(() => {});
-      $$('.nav .count').forEach((c, idx) => { const k = COUNT_KEY[NAV.filter(([n]) => COUNT_KEY[n])[idx]?.[0]]; if (k) c.textContent = state.stats[k] ?? ''; });
-      if (!document.querySelector('input:focus, textarea:focus, select:focus') || route() === 'today') {
-        if (!$('#view input.search:focus')) renderView();
-      }
-      renderSideFeed();
-      if (state.openId && e.itemId === state.openId && dialog().open && !$('#cBody:focus') && !$('#itemForm')) openItem(state.openId);
-    }, 400);
+    scheduleRefresh(e.itemId);
   };
 }
 function setLive(on) {

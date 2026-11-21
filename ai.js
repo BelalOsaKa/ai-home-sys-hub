@@ -75,8 +75,28 @@ let running = false;
 let onUpdate = () => {};
 function setUpdateHook(fn) { onUpdate = fn; }
 
+async function summarizeOne(id) {
+  try {
+    const { rows } = await q(
+      `SELECT i.*, f.extracted_text FROM items i LEFT JOIN files f ON f.item_id=i.id WHERE i.id=$1`, [id]);
+    if (!rows[0]) return;
+    const summary = await callGemini(itemPrompt(rows[0], rows[0].extracted_text));
+    await q(`UPDATE items SET ai_summary=$2, ai_status='done' WHERE id=$1`, [id, summary]);
+  } catch (e) {
+    console.error('AI summary failed for item', id, e.message);
+    await q(`UPDATE items SET ai_status='error' WHERE id=$1`, [id]).catch(() => {});
+  }
+  onUpdate(id);
+}
+
 function enqueueSummary(itemId) {
   if (!enabled()) return;
+  if (process.env.VERCEL) {
+    // Serverless: keep the function alive after the response until the summary is saved
+    const { waitUntil } = require('@vercel/functions');
+    waitUntil(q(`UPDATE items SET ai_status='pending' WHERE id=$1`, [itemId]).then(() => summarizeOne(itemId)));
+    return;
+  }
   if (!queue.includes(itemId)) queue.push(itemId);
   q(`UPDATE items SET ai_status='pending' WHERE id=$1`, [itemId]).catch(() => {});
   run();
@@ -87,17 +107,7 @@ async function run() {
   running = true;
   while (queue.length) {
     const id = queue.shift();
-    try {
-      const { rows } = await q(
-        `SELECT i.*, f.extracted_text FROM items i LEFT JOIN files f ON f.item_id=i.id WHERE i.id=$1`, [id]);
-      if (!rows[0]) continue;
-      const summary = await callGemini(itemPrompt(rows[0], rows[0].extracted_text));
-      await q(`UPDATE items SET ai_summary=$2, ai_status='done' WHERE id=$1`, [id, summary]);
-    } catch (e) {
-      console.error('AI summary failed for item', id, e.message);
-      await q(`UPDATE items SET ai_status='error' WHERE id=$1`, [id]).catch(() => {});
-    }
-    onUpdate(id);
+    await summarizeOne(id);
     await new Promise((r) => setTimeout(r, 4000));
   }
   running = false;

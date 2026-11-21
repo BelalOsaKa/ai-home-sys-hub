@@ -21,10 +21,11 @@ Anything a member adds shows up for everyone at once, with an AI summary.
 
 ## Stack
 
-Node.js + Express, Postgres on Neon (free), hosted on Render (free), plain HTML/CSS/JS frontend (no build step), MCP via `@modelcontextprotocol/sdk`.
+Node.js + Express, Postgres on Neon (free), hosted on Vercel (free), plain HTML/CSS/JS frontend (no build step), MCP via `@modelcontextprotocol/sdk`.
 
 ```
-server.js    routes, login, live updates (Server-Sent Events)
+server.js    routes, login, live updates (Server-Sent Events + polling)
+api/index.js Vercel entry point
 service.js   shared logic used by the website and the MCP server
 mcp.js       MCP server for Claude (/mcp?key=...)
 ai.js        Gemini summaries + digest
@@ -41,14 +42,15 @@ cp .env.example .env     # then fill in DATABASE_URL, JWT_SECRET, TEAM_INVITE_CO
 npm run dev              # http://localhost:3000
 ```
 
-## Deploy (Render)
+## Deploy (Vercel, free, no card)
 
-1. Push this folder to a GitHub repository.
-2. On Render: New → Web Service → pick the repo. Runtime Node, build `npm install`, start `npm start`, plan Free, region Frankfurt.
-3. Environment variables: `DATABASE_URL`, `JWT_SECRET`, `TEAM_INVITE_CODE`, `NODE_ENV=production`, and optionally `GEMINI_API_KEY` and `PUBLIC_URL`.
-4. Every push to GitHub redeploys automatically.
+1. Push this folder to GitHub.
+2. On vercel.com (sign in with GitHub): Add New → Project → import the repo. Framework preset: Other. Leave build settings empty (`vercel.json` handles them).
+3. Environment variables: paste the contents of your `.env` (`DATABASE_URL`, `JWT_SECRET`, `TEAM_INVITE_CODE`, optional `GEMINI_API_KEY`).
+4. Deploy. Every push to GitHub redeploys automatically.
 
-The free Render plan sleeps after ~15 minutes without visitors; the first visit after that takes about a minute to wake it up.
+On Vercel the site checks for updates every ~6 seconds (serverless can't hold a live connection), and PDF uploads are limited to 4 MB.
+Running it on a normal server (`npm start`) gives instant push updates and 20 MB uploads.
 
 ## First use
 
