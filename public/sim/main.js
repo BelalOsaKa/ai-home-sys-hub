@@ -1,7 +1,7 @@
 // AI Home Sys — 3D house simulator
 import * as THREE from '../vendor/three-bundle.js';
 import { ROOMS, roomById, roomAt, SPOTS, DOORS, pathBetween, buildHouse } from './house.js';
-import { TYPES, PROFILES, ACTIONS, SCENARIOS, isNight, defaultLayout } from './catalog.js';
+import { TYPES, PROFILES, CONDITIONS, composeProfile, ACTIONS, SCENARIOS, isNight, defaultLayout } from './catalog.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -29,7 +29,12 @@ const R = { // resident
 const dirty = () => JSON.stringify(S.layout) !== S.savedJson;
 const item = (id) => S.layout.items.find((x) => x.id === id);
 const roomName = (id) => roomById[id]?.name || 'outside';
-const profile = () => PROFILES[S.profile];
+const customResident = (key) => (S.layout?.residents || []).find((r) => `custom:${r.id}` === key);
+const profile = () => {
+  const c = customResident(S.profile);
+  if (c) return composeProfile(c.name, c.conds);
+  return PROFILES[S.profile] || PROFILES.none;
+};
 
 // ---------------- API ----------------
 async function api(path, opts = {}) {
@@ -261,6 +266,13 @@ function buildResident() {
   body.castShadow = head.castShadow = true;
   const person = new THREE.Group(); person.add(body, head);
   body.position.y = 0.6; head.position.y = 1.2;
+  if (p.elderly) { const hair = new THREE.Mesh(new THREE.SphereGeometry(0.165, 18, 10, 0, Math.PI * 2, 0, Math.PI / 2.2), mat('#d9d9d9')); hair.position.y = 1.21; person.add(hair); }
+  if (p.blind && !p.wheelchair) {
+    const cane = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 1.1, 8), mat('#ffffff'));
+    cane.position.set(0.3, 0.5, 0.15); cane.rotation.z = -0.35;
+    const tip = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.017, 0.18, 8), mat('#c4472f')); tip.position.y = -0.5; cane.add(tip);
+    person.add(cane);
+  }
   resident.add(person);
   residentParts = { person, body, head };
   if (p.wheelchair) {
@@ -404,10 +416,11 @@ function announce(text) {
   const p = profile();
   const speakers = S.layout.items.filter((x) => x.type === 'speaker');
   const cap = $('#caption');
-  cap.innerHTML = `<b>${p.speak || S.profile === 'none' ? 'Speaker' : 'Screen'}:</b> ${esc(text)}`; cap.hidden = false;
+  cap.innerHTML = `<b>${p.speak ? 'Speaker' : p.blind ? 'Vibration' : 'Screen'}:</b> ${esc(text)}`; cap.hidden = false;
   clearTimeout(captionTimer); captionTimer = setTimeout(() => { cap.hidden = true; }, 6000);
   speakers.forEach((s) => pulse(s.id, 'ring'));
-  if (S.profile === 'hearing') { flashStrobes(); log(`Shown on screens + flashing lights: "${text}"`, 'effect'); return; }
+  if (p.deaf && p.blind) { vibrate(); log(`Deafblind resident: "${text}" sent as vibration + to the caregiver's phone (no sound or screen)`, 'effect'); return; }
+  if (p.deaf) { flashStrobes(); log(`Shown on screens + flashing lights: "${text}"`, 'effect'); return; }
   if (!speakers.length) { log(`No smart speaker in the house — announcement shown on screen only: "${text}"`, 'warn'); return; }
   log(`Speaker: "${text}"`, 'effect');
   if (S.sound && p.speak && 'speechSynthesis' in window) {
@@ -435,8 +448,8 @@ function vibrate() {
 function notify(text, urgent) {
   S.alerts.unshift({ id: Date.now() + Math.random(), t: S.clock, text, urgent, ack: false });
   log(`Caregiver notified: ${text}`, urgent ? 'alarm' : 'notify');
-  if (urgent && S.profile === 'hearing') { flashStrobes(); vibrate(); }
-  if (urgent && S.profile !== 'hearing' && R.pose === 'lying' && S.profile !== 'none') { /* the speaker handles it via announce rules */ }
+  const p = profile();
+  if (urgent && p.deaf) { if (!p.blind) flashStrobes(); vibrate(); }
   renderPhone();
   const phone = $('#phone'); phone.classList.remove('ring'); void phone.offsetWidth; phone.classList.add('ring');
 }
@@ -567,7 +580,6 @@ function runScenario(id) {
       const bells = S.layout.items.filter((x) => x.type === 'doorbell');
       if (!bells.length) log('No doorbell installed', 'warn');
       else bells.forEach((b) => fireSensor(b, 'ding-dong'));
-      if (S.profile === 'hearing') flashStrobes();
       break;
     }
     default:
@@ -641,7 +653,7 @@ function runCommand(text, via = 'typed command') {
     reply = `Done: ${p.targets.map((x) => x.name).join(', ')} ${stateWord(p.targets[0])}.`;
   }
   out.textContent = reply;
-  if (via === 'voice' || S.profile === 'visual') announce(reply);
+  if (via === 'voice' || profile().blind) announce(reply);
 }
 
 let recognizer = null;
@@ -649,7 +661,7 @@ function startVoice() {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   const out = $('#cmdResult');
   if (!SR) { out.textContent = 'Voice input needs Chrome or Edge. You can still type commands.'; return; }
-  if (profile().noVoiceInput) { out.textContent = 'Voice input is off for the speech-impairment profile — use the big buttons.'; return; }
+  if (profile().noVoiceInput) { out.textContent = 'Voice input is off for a resident with a speech impairment — use the big buttons.'; return; }
   recognizer?.abort();
   recognizer = new SR(); recognizer.lang = $('#voiceLang').value; recognizer.interimResults = false;
   $('#micBtn').setAttribute('aria-pressed', 'true'); out.textContent = 'Listening…';
@@ -723,7 +735,15 @@ function renderAll() {
   renderPhone(); updateSaveBar();
 }
 
+function fillProfileSelect() {
+  const own = S.layout?.residents || [];
+  if (S.profile.startsWith('custom:') && !customResident(S.profile)) { S.profile = 'elderly'; buildResident(); }
+  $('#profile').innerHTML = `<optgroup label="Single disability">${Object.entries(PROFILES).map(([k, p]) => `<option value="${k}">${esc(p.short)}</option>`).join('')}</optgroup>
+    ${own.length ? `<optgroup label="Custom residents">${own.map((r) => `<option value="custom:${esc(r.id)}">${esc(r.name)}</option>`).join('')}</optgroup>` : ''}
+    <option value="__new">+ Create custom resident…</option>`;
+}
 function renderTop() {
+  fillProfileSelect();
   $('#profile').value = S.profile;
   $$('[data-speed]').forEach((b) => b.setAttribute('aria-pressed', String(!S.paused && Number(b.dataset.speed) === S.speed)));
   $('#pauseBtn').setAttribute('aria-pressed', String(S.paused));
@@ -739,6 +759,7 @@ function renderClock() {
 function renderTabs() { $$('[data-tab]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === S.tab))); }
 
 function renderControl() {
+  if (S.editingResident) return renderResidentForm();
   const p = profile();
   const next = (S.layout.routine || []).map((r) => ({ ...r, m: toMin(r.at) })).find((r) => r.m > S.clock % 1440);
   $('#panel').innerHTML = `
@@ -747,6 +768,8 @@ function renderControl() {
       <p class="big">${esc(R.activity[0].toUpperCase() + R.activity.slice(1))}${R.room ? ` · ${esc(roomName(R.room))}` : ''}</p>
       <p class="muted">${R.fallen ? '<b class="danger">Fallen — waiting for help</b>' : `Next in routine: ${next ? `${next.at} ${esc(SPOTS[next.spot].label)}` : 'sleep'}`}. Click any room on the map to send him there.</p>
       <details><summary>How the home adapts for: ${esc(p.label)}</summary><ul>${p.adapt.map((a) => `<li>${esc(a)}</li>`).join('')}</ul></details>
+      <div class="row" style="margin-top:10px"><button class="btn ghost small" id="newRes">Create custom resident</button>
+      ${p.custom ? '<button class="btn ghost small" id="editRes">Edit this resident</button>' : ''}</div>
     </section>
     <section class="card">
       <h2>Talk to the house</h2>
@@ -764,9 +787,56 @@ function renderControl() {
     </section>
     <section class="card"><h2>Devices</h2><div id="devList"></div></section>`;
   renderDevices();
+  $('#newRes').onclick = () => openResidentForm();
+  if ($('#editRes')) $('#editRes').onclick = () => openResidentForm(customResident(S.profile));
   $('#cmdForm').onsubmit = (e) => { e.preventDefault(); const v = $('#cmd').value.trim(); if (v) runCommand(v); };
   $('#micBtn').onclick = startVoice;
   $$('[data-cmd]').forEach((b) => { b.onclick = () => runCommand(b.dataset.cmd, 'button'); });
+}
+
+// ----- custom residents (multiple disabilities) -----
+function openResidentForm(existing) {
+  S.editingResident = existing ? clone(existing) : { id: Date.now().toString(36), name: '', conds: [], isNew: true };
+  S.tab = 'control'; renderTabs(); renderTop(); renderResidentForm();
+}
+function renderResidentForm() {
+  const r = S.editingResident;
+  const preview = composeProfile(r.name || 'This resident', r.conds);
+  $('#panel').innerHTML = `<section class="card"><h2>${r.isNew ? 'Create a custom resident' : `Edit ${esc(r.name)}`}</h2>
+    <p class="muted">Combine any disabilities. The house merges how it talks to them, and warns about hard combinations.</p>
+    <form class="form" id="resForm">
+      <label>Name<input name="name" value="${esc(r.name)}" placeholder="e.g. Grandpa Ahmed" required maxlength="40"></label>
+      <fieldset><legend>Disabilities</legend>
+        ${CONDITIONS.map((c) => `<label class="check"><input type="checkbox" name="cond" value="${c.id}" ${r.conds.includes(c.id) ? 'checked' : ''}> ${esc(c.label)}</label>`).join('')}
+      </fieldset>
+      <div class="preview"><b>How the home will adapt</b><ul>${preview.adapt.map((a) => `<li>${esc(a)}</li>`).join('')}</ul>
+        <p class="muted">Announcements: ${preview.speak ? 'spoken by the speakers' : preview.blind ? 'vibration pad + caregiver phone' : 'text on screens + flashing lights'}.
+        Voice commands: ${preview.noVoiceInput ? 'off (big buttons instead)' : 'on'}. ${preview.wheelchair ? 'Moves in a wheelchair.' : ''}</p></div>
+      <p class="err" id="resErr"></p>
+      <div class="row"><button class="btn" type="submit">${r.isNew ? 'Create resident' : 'Keep changes'}</button>
+        <button class="btn ghost" type="button" id="resCancel">Cancel</button>
+        ${r.isNew ? '' : '<button class="btn danger small" type="button" id="resDel">Delete resident</button>'}</div>
+    </form></section>`;
+  const f = $('#resForm');
+  f.oninput = () => { r.name = f.name.value; r.conds = $$('input[name=cond]:checked', f).map((x) => x.value); const pos = f.name.selectionStart; renderResidentForm(); const n = $('#resForm input[name=name]'); n.focus(); n.setSelectionRange(pos, pos); };
+  $('#resCancel').onclick = () => { S.editingResident = null; renderTop(); renderControl(); };
+  if ($('#resDel')) $('#resDel').onclick = () => {
+    if (!confirm(`Delete ${r.name}?`)) return;
+    S.layout.residents = S.layout.residents.filter((x) => x.id !== r.id);
+    if (S.profile === `custom:${r.id}`) { S.profile = 'elderly'; buildResident(); }
+    S.editingResident = null; renderAll();
+  };
+  f.onsubmit = (e) => {
+    e.preventDefault();
+    if (!r.name.trim()) { $('#resErr').textContent = 'Give the resident a name.'; return; }
+    if (!r.conds.length) { $('#resErr').textContent = 'Pick at least one disability.'; return; }
+    const { isNew, ...clean } = r; clean.name = clean.name.trim();
+    S.layout.residents ||= [];
+    if (isNew) S.layout.residents.push(clean); else S.layout.residents = S.layout.residents.map((x) => (x.id === r.id ? clean : x));
+    S.editingResident = null; S.profile = `custom:${clean.id}`;
+    buildResident(); log(`Resident changed to: ${profile().label}`, 'info'); renderAll();
+    toast(isNew ? `${clean.name} created. Click "Save for the team" so everyone can use this resident.` : 'Resident updated');
+  };
 }
 
 function renderDevices() {
@@ -1002,7 +1072,7 @@ function renderPhone() {
   $('#phone').classList.toggle('alarm', S.alerts.some((a) => a.urgent && !a.ack));
   el.innerHTML = S.alerts.map((a) => `<li class="${a.urgent ? 'urgent' : ''} ${a.ack ? 'ack' : ''}"><time>${fmt(a.t)}</time>${esc(a.text)}
     ${a.ack ? '<em>Acknowledged</em>' : `<button class="btn small" data-ack="${a.id}">I'm on it</button>`}</li>`).join('') || '<li class="muted">Alerts from the house appear here.</li>';
-  $$('[data-ack]', el).forEach((b) => { b.onclick = () => { const a = S.alerts.find((x) => String(x.id) === b.dataset.ack); a.ack = true; log('Caregiver acknowledged the alert', 'notify'); if (S.profile !== 'hearing') announce('Your caregiver is on the way.'); renderPhone(); }; });
+  $$('[data-ack]', el).forEach((b) => { b.onclick = () => { const a = S.alerts.find((x) => String(x.id) === b.dataset.ack); a.ack = true; log('Caregiver acknowledged the alert', 'notify'); if (!profile().deaf) announce('Your caregiver is on the way.'); else if (!profile().blind) flashStrobes(); renderPhone(); }; });
 }
 
 function toast(msg) {
@@ -1061,6 +1131,7 @@ async function loadLayout() {
   S.layout = r.data || defaultLayout();
   S.layout.settings ||= { inactivityMin: 30, wakeBy: '08:30' };
   S.layout.routine ||= defaultLayout().routine;
+  S.layout.residents ||= [];
   S.base = r.updated_at; S.updatedBy = r.updated_by_name || null;
   S.savedJson = JSON.stringify(S.layout);
   rebuildItems(); renderAll();
@@ -1079,7 +1150,6 @@ async function pollVersion() {
 async function boot() {
   try { S.me = await api('/api/me'); } catch { return; }
   $('#who').textContent = S.me.name;
-  $('#profile').innerHTML = Object.entries(PROFILES).map(([k, p]) => `<option value="${k}">${p.short}</option>`).join('');
   buildStatic(); buildResident(); resize();
   await loadLayout();
   renderClock();
@@ -1090,7 +1160,10 @@ async function boot() {
   $$('[data-tab]').forEach((b) => { b.onclick = () => { S.tab = b.dataset.tab; S.placing = null; if (S.tab !== 'edit') $('#selCard').hidden = true; refreshItemVisibility(); renderAll(); }; });
   $$('[data-speed]').forEach((b) => { b.onclick = () => setSpeed(Number(b.dataset.speed)); });
   $('#pauseBtn').onclick = () => { S.paused = !S.paused; renderTop(); };
-  $('#profile').onchange = (e) => { S.profile = e.target.value; buildResident(); log(`Profile changed to: ${PROFILES[S.profile].label}`, 'info'); renderAll(); };
+  $('#profile').onchange = (e) => {
+    if (e.target.value === '__new') { openResidentForm(); return; }
+    S.profile = e.target.value; buildResident(); log(`Resident changed to: ${profile().label}`, 'info'); renderAll();
+  };
   $('#soundBtn').onclick = () => { S.sound = !S.sound; if (!S.sound) speechSynthesis?.cancel(); renderTop(); };
   $('#wallsBtn').onclick = () => { S.wallsLow = !S.wallsLow; buildStatic(); renderTop(); };
   $('#labelsBtn').onclick = () => { S.labels = !S.labels; refreshItemVisibility(); renderTop(); };

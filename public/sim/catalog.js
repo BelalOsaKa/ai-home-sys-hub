@@ -31,11 +31,11 @@ export const PROFILES = {
     adapt: ['Voice control for lights, curtains, AC and the door — no need to reach switches.', 'Front door unlocks by voice for visitors and helpers.', 'Fall/emergency alerts go straight to the caregiver.'],
   },
   visual: {
-    label: 'Blind / low vision (visual)', short: 'Blind', speed: 1.2, speak: true, flash: false,
+    label: 'Blind / low vision (visual)', short: 'Blind', speed: 1.2, speak: true, flash: false, blind: true,
     adapt: ['The home speaks every important event out loud.', 'Voice commands control everything; it answers by voice.', 'Doorbell and alarms are announced with the room name.'],
   },
   hearing: {
-    label: 'Deaf / hard of hearing (hearing)', short: 'Deaf', speed: 1.6, speak: false, flash: true,
+    label: 'Deaf / hard of hearing (hearing)', short: 'Deaf', speed: 1.6, speak: false, flash: true, deaf: true,
     adapt: ['Alarms and the doorbell flash lights instead of sounding.', 'Vibration pad wakes the resident at night.', 'Announcements appear as text on screens and the phone.'],
   },
   speech: {
@@ -43,10 +43,46 @@ export const PROFILES = {
     adapt: ['Big tap buttons and gestures instead of voice commands.', 'Panic button and caregiver chat for help.'],
   },
   elderly: {
-    label: 'Elderly / cognitive decline', short: 'Elderly', speed: 0.9, speak: true, flash: false,
+    label: 'Elderly / cognitive decline', short: 'Elderly', speed: 0.9, speak: true, flash: false, elderly: true,
     adapt: ['Fall detection by camera plus "no movement" monitoring.', 'Routine monitoring: alerts if not up by the usual time.', 'Spoken medication and meal reminders.', 'Night path lights when getting out of bed.'],
   },
 };
+
+// Disabilities that can be combined in a custom resident
+export const CONDITIONS = [
+  { id: 'mobility', label: 'Uses a wheelchair (mobility)' },
+  { id: 'visual', label: 'Blind / low vision' },
+  { id: 'hearing', label: 'Deaf / hard of hearing' },
+  { id: 'speech', label: 'Speech impairment' },
+  { id: 'elderly', label: 'Elderly / cognitive decline' },
+];
+
+// Merge several disabilities into one profile: how the house must talk to this person
+export function composeProfile(name, conds) {
+  const parts = conds.map((c) => PROFILES[c]).filter(Boolean);
+  if (!parts.length) return { ...PROFILES.none, label: `${name} (no specific disability)`, short: name };
+  const has = (c) => conds.includes(c);
+  const deaf = has('hearing'); const blind = has('visual');
+  // drop tips that don't work for this combination (e.g. spoken alerts for someone who is also deaf)
+  const conflicts = [
+    deaf && /speaks|by voice|spoken|announced/i,
+    blind && /flash|screens|text on/i,
+    has('speech') && /^Voice control for|Voice commands control|unlocks by voice|answers by voice/i,
+  ].filter(Boolean);
+  const adapt = [...new Set(parts.flatMap((p) => p.adapt))].filter((a) => !conflicts.some((re) => re.test(a)));
+  const extra = [];
+  if (deaf && blind) extra.push('Deafblind: the house can\'t rely on sound or screens — alerts go to the vibration pad and straight to the caregiver. Consider a tactile wristband or braille display.');
+  if (blind && has('speech')) extra.push('Can\'t use voice commands or screens: large tactile buttons and the panic button are the main controls.');
+  if (deaf && has('speech')) extra.push('Communicates by text and gestures: the caregiver chat and big buttons replace voice.');
+  if (has('mobility') && has('elderly')) extra.push('Higher fall risk: a fall-detection camera in every room is recommended.');
+  if (has('mobility') && has('speech')) extra.push('Can\'t reach switches or use voice: a tablet with big buttons mounted on the wheelchair (or eye-gaze control) runs the house.');
+  if (has('mobility') && blind) extra.push('Voice-controlled doors and lights, with spoken confirmations of every action.');
+  return {
+    label: `${name} (${parts.map((p) => p.short).join(' + ')})`, short: name, custom: true, conds,
+    speed: Math.min(...parts.map((p) => p.speed)), wheelchair: has('mobility'), blind, deaf, elderly: has('elderly'),
+    speak: !deaf, flash: deaf && !blind, noVoiceInput: has('speech'), adapt: [...extra, ...adapt],
+  };
+}
 
 export const NIGHT = { from: 22 * 60, to: 6 * 60 };
 export const isNight = (min) => min >= NIGHT.from || min < NIGHT.to;
