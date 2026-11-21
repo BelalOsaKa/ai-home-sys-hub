@@ -23,6 +23,7 @@ const ICON = {
   tasks: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 6l2 2 3-3M4 13l2 2 3-3M12 7h8M12 14h8M12 20h8"/></svg>',
   digest: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3l2.2 5.3L20 9l-4.4 3.8L17 19l-5-3-5 3 1.4-6.2L4 9l5.8-.7z"/></svg>',
   team: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.5 3.4-5.5 6.5-5.5s5.7 2 6.5 5.5"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.6c2.6-.3 4.8 1.4 5.5 4.4"/></svg>',
+  house: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 10.5 12 4l9 6.5"/><path d="M5 9.5V20h14V9.5"/><path d="M9.5 20v-5h5v5"/><circle cx="16.5" cy="12.5" r="1.2"/></svg>',
   more: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>',
 };
 
@@ -141,7 +142,7 @@ function authView(mode) {
 // ---------- shell ----------
 const NAV = [
   ['today', 'Today', 'today'], ['papers', 'Papers', 'papers'], ['ideas', 'Ideas', 'ideas'],
-  ['notes', 'Notes & decisions', 'notes'], ['tasks', 'Tasks', 'tasks'], ['digest', 'AI digest', 'digest'], ['team', 'Team & Claude', 'team'],
+  ['notes', 'Notes & decisions', 'notes'], ['tasks', 'Tasks', 'tasks'], ['digest', 'AI digest', 'digest'], ['sim.html', '3D house', 'house'], ['team', 'Team & Claude', 'team'],
 ];
 const COUNT_KEY = { papers: 'paper', ideas: 'idea', notes: 'note', tasks: 'task' };
 
@@ -153,7 +154,7 @@ function render() {
     <nav class="rail" aria-label="Main">
       <div class="strip paving" aria-hidden="true"></div>
       <div class="brand"><b>AI Home Sys</b><span>Graduation project hub</span></div>
-      <div class="nav">${NAV.map(([k, label, ic]) => `<a href="#/${k}" ${r === k ? 'aria-current="page"' : ''}>${ICON[ic]}${label}${COUNT_KEY[k] ? `<span class="count">${state.stats[COUNT_KEY[k]] ?? ''}</span>` : ''}</a>`).join('')}</div>
+      <div class="nav">${NAV.map(([k, label, ic]) => `<a href="${k.endsWith('.html') ? `/${k}` : `#/${k}`}" ${r === k ? 'aria-current="page"' : ''}>${ICON[ic]}${label}${COUNT_KEY[k] ? `<span class="count">${state.stats[COUNT_KEY[k]] ?? ''}</span>` : ''}</a>`).join('')}</div>
       <div class="me">${avatar(state.me.name, state.me.color)} ${esc(state.me.name)}<br>
         <span id="liveLabel"><span class="live-dot ${state.live ? '' : 'off'}"></span>${state.live ? 'Live' : 'Connecting'}</span> · <button id="logout">Log out</button></div>
     </nav>
@@ -365,14 +366,14 @@ async function viewTeam() {
 
 function viewMore() {
   $('#view').innerHTML = `${head('More')}<ul class="list">
-    ${[['notes', 'Notes & decisions', 'Meeting notes and plan changes'], ['digest', 'AI digest', 'Summaries of what the team added'], ['team', 'Team & Claude', 'Members, your Claude connector, password']]
-    .map(([k, t, s]) => `<li class="row" data-type="note"><span class="bar" aria-hidden="true"></span><a class="open" href="#/${k}" style="padding:16px 18px;text-decoration:none;color:inherit;display:block"><h3>${t}</h3><p class="sum">${s}</p></a></li>`).join('')}
+    ${[['notes', 'Notes & decisions', 'Meeting notes and plan changes'], ['digest', 'AI digest', 'Summaries of what the team added'], ['sim.html', '3D house simulator', 'Try devices, sensors and emergencies in a virtual apartment'], ['team', 'Team & Claude', 'Members, your Claude connector, password']]
+    .map(([k, t, s]) => `<li class="row" data-type="note"><span class="bar" aria-hidden="true"></span><a class="open" href="${k.endsWith('.html') ? `/${k}` : `#/${k}`}" style="padding:16px 18px;text-decoration:none;color:inherit;display:block"><h3>${t}</h3><p class="sum">${s}</p></a></li>`).join('')}
   </ul><p style="margin-top:20px">Signed in as ${esc(state.me.name)}. <button class="btn ghost small" id="logout2">Log out</button></p>`;
   $('#logout2').onclick = logout;
 }
 
 // ---------- activity feed ----------
-const ACTION = { created: 'added', edited: 'edited', status: 'moved', commented: 'commented on', deleted: 'deleted', joined: 'joined the team' };
+const ACTION = { sim: 'updated the 3D house', created: 'added', edited: 'edited', status: 'moved', commented: 'commented on', deleted: 'deleted', joined: 'joined the team' };
 function feedLi(a, fresh) {
   const what = a.item_id ? `<button data-open="${a.item_id}">${esc(a.item_title || 'an item')}</button>` : (a.action === 'deleted' ? `“${esc(a.detail)}”` : '');
   const extra = a.action === 'status' && a.detail ? ` to ${esc(STATUS_LABEL[a.detail] || a.detail)}` : '';

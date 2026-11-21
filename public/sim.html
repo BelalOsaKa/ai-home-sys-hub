@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>3D house simulator — AI Home Sys</title>
+  <meta name="theme-color" content="#16302e">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/sim/sim.css">
+</head>
+<body class="sim">
+  <header class="topbar">
+    <a class="back" href="/#/today" aria-label="Back to the hub">Hub</a>
+    <h1>3D house <span>simulator</span></h1>
+    <div class="clock" aria-live="off"><b id="clock">06:55</b><span id="dayNight">Night</span></div>
+    <div class="seg" role="group" aria-label="Simulation speed">
+      <button id="pauseBtn" aria-pressed="false" title="Pause">Pause</button>
+      <button data-speed="1" aria-pressed="true" title="1 minute per second">1×</button>
+      <button data-speed="5" aria-pressed="false" title="5 minutes per second">5×</button>
+      <button data-speed="20" aria-pressed="false" title="20 minutes per second">20×</button>
+    </div>
+    <label class="prof">Resident<select id="profile"></select></label>
+    <div class="seg" role="group" aria-label="View options">
+      <button id="wallsBtn" aria-pressed="false" title="Full-height walls">Walls</button>
+      <button id="labelsBtn" aria-pressed="false" title="Show names">Labels</button>
+      <button id="coverBtn" aria-pressed="false" title="Show sensor coverage">Coverage</button>
+      <button id="soundBtn" aria-pressed="true" title="Spoken announcements">Sound</button>
+    </div>
+    <span class="who" id="who"></span>
+  </header>
+
+  <div class="sim-shell">
+    <aside class="sidebar" aria-label="Simulator controls">
+      <nav class="tabs" role="tablist">
+        <button role="tab" data-tab="control" aria-selected="true">Control</button>
+        <button role="tab" data-tab="scenarios" aria-selected="false">Scenarios</button>
+        <button role="tab" data-tab="rules" aria-selected="false">Rules</button>
+        <button role="tab" data-tab="edit" aria-selected="false">Edit house</button>
+        <button role="tab" data-tab="log" aria-selected="false">Log</button>
+      </nav>
+      <div class="savebar" id="saveBar" hidden>
+        <p><b>Unsaved changes</b><span id="editedBy"></span></p>
+        <div class="row"><button class="btn small" id="saveBtn">Save for the team</button><button class="btn ghost small" id="discardBtn">Discard</button></div>
+      </div>
+      <div id="panel" class="panel"></div>
+    </aside>
+
+    <main class="stage" id="main">
+      <div id="scene" class="scene"></div>
+      <p class="last" id="lastEvent" aria-live="polite"></p>
+      <div class="caption" id="caption" hidden></div>
+      <div class="selcard" id="selCard" hidden></div>
+      <div class="viewbtns"><button id="topView">Top view</button><button id="resetView">3D view</button></div>
+      <section class="phone" id="phone" aria-label="Caregiver's phone">
+        <header><button id="phoneToggle" aria-label="Show or hide the caregiver's phone"><b>Caregiver's phone</b><span id="phoneCount">No new alerts</span></button></header>
+        <ul id="phoneList"></ul>
+      </section>
+    </main>
+  </div>
+  <div id="toasts" role="status" aria-live="polite"></div>
+  <script type="module" src="/sim/main.js"></script>
+</body>
+</html>

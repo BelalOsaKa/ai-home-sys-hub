@@ -183,6 +183,32 @@ app.get('/api/stats', auth, wrap(async (req, res) => res.json(await svc.stats())
 app.get('/api/digests', auth, wrap(async (req, res) => res.json(await svc.latestDigests())));
 app.post('/api/digests', auth, wrap(async (req, res) => res.json(await svc.makeDigest(req.user, req.body.days || 7))));
 
+// ---------- 3D house simulator: shared layout (devices, sensors, rules) ----------
+app.get('/api/sim', auth, wrap(async (req, res) => {
+  const { rows } = await q(`SELECT s.data, s.updated_at, u.name AS updated_by_name FROM sim_layouts s
+    LEFT JOIN users u ON u.id=s.updated_by WHERE s.id='main'`);
+  res.json(rows[0] || { data: null, updated_at: null });
+}));
+app.get('/api/sim/version', auth, wrap(async (req, res) => {
+  const { rows } = await q(`SELECT s.updated_at, u.name AS updated_by_name FROM sim_layouts s LEFT JOIN users u ON u.id=s.updated_by WHERE s.id='main'`);
+  res.json(rows[0] || { updated_at: null });
+}));
+app.put('/api/sim', auth, wrap(async (req, res) => {
+  const { data, base } = req.body || {};
+  if (!data || typeof data !== 'object' || !Array.isArray(data.items)) throw svc.httpErr(400, 'Invalid layout');
+  if (JSON.stringify(data).length > 400000) throw svc.httpErr(400, 'Layout too large');
+  const cur = await q(`SELECT updated_at FROM sim_layouts WHERE id='main'`);
+  if (cur.rows[0] && base && new Date(cur.rows[0].updated_at).toISOString() !== new Date(base).toISOString()) {
+    throw svc.httpErr(409, 'Someone else changed the house while you were editing. Reload to get their version.');
+  }
+  const { rows } = await q(`INSERT INTO sim_layouts(id,data,updated_by,updated_at) VALUES('main',$1,$2,now())
+    ON CONFLICT (id) DO UPDATE SET data=EXCLUDED.data, updated_by=EXCLUDED.updated_by, updated_at=now() RETURNING updated_at`,
+  [data, req.user.id]);
+  await q(`INSERT INTO activity(user_id,action,detail) VALUES($1,'sim','updated the 3D house')`, [req.user.id]);
+  svc.bus.emit('event', { event: 'sim', by: req.user.name });
+  res.json({ updated_at: rows[0].updated_at });
+}));
+
 // ---------- Live updates (Server-Sent Events) ----------
 app.get('/api/events', auth, (req, res) => {
   res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });

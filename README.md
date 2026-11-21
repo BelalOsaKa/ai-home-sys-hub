@@ -69,6 +69,15 @@ Example things to ask Claude once connected:
 `whats_new`, `search_hub`, `get_item` (includes PDF text), `add_item`, `update_item`, `add_comment`,
 `items_needing_summary`, `save_summary`, `save_digest`, `list_members`.
 
-## Next: 3D house simulation
+## 3D house simulator (`/sim.html`)
 
-The plan is to add a 3D house page (Three.js) to this same site to simulate sensors, cameras and devices before building hardware.
+A virtual one-floor apartment (Three.js) to try the smart home before building hardware.
+
+- **Control**: switch devices by click, typed or voice commands (English + Egyptian Arabic, Chrome/Edge for voice).
+- **Resident**: walks a daily routine; motion, door and bed sensors fire as he passes. Click a room to send him there.
+- **Scenarios**: fall, fire, gas leak, water leak, panic button, missed morning routine, night bathroom trip, doorbell. Orange log lines show design gaps (e.g. no camera covers the spot where he fell).
+- **Profiles**: wheelchair, blind, deaf, speech impairment, elderly. Each changes how the house responds (speech vs flashing lights, voice vs big buttons).
+- **Rules**: "when X happens, do Y" automations, editable.
+- **Edit house**: add, move (drag), edit and remove any sensor or device. "Save for the team" stores the layout in the database so everyone sees the same house.
+
+Files: `public/sim.html`, `public/sim/` (main.js, house.js = floor plan, catalog.js = device types, profiles, default layout and rules), `public/vendor/three-bundle.js` (Three.js 0.187, MIT).

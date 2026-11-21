@@ -81,6 +81,13 @@ CREATE TABLE IF NOT EXISTS activity (
 );
 CREATE INDEX IF NOT EXISTS activity_created_idx ON activity(created_at DESC);
 
+CREATE TABLE IF NOT EXISTS sim_layouts (
+  id TEXT PRIMARY KEY,
+  data JSONB NOT NULL,
+  updated_by INT REFERENCES users(id) ON DELETE SET NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 CREATE TABLE IF NOT EXISTS digests (
   id SERIAL PRIMARY KEY,
   days INT NOT NULL,
