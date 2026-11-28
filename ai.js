@@ -1,5 +1,6 @@
 // AI summaries via Google Gemini (free tier). Works without a key: summaries just stay off.
 const { q } = require('./db');
+const { FEATURES, FEATURE_IDS } = require('./features');
 
 const KEY = process.env.GEMINI_API_KEY || '';
 // Model names change often; the first one that exists is used. Override with GEMINI_MODEL.
@@ -26,7 +27,7 @@ async function callGemini(prompt) {
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': KEY },
       body: JSON.stringify({
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: { temperature: 0.3, maxOutputTokens: 1200 },
+        generationConfig: { temperature: 0.3, maxOutputTokens: 4096 },
       }),
     });
     if (res.status === 404 || res.status === 400) {
@@ -49,7 +50,12 @@ async function callGemini(prompt) {
   throw lastErr || new Error('No Gemini model available');
 }
 
+const FEATURE_LINE = `\n\nFinally, on the very last line, write "FEATURES:" followed by the comma-separated ids of the smart home features this item is about (only from this list): ${FEATURES.map((f) => `${f.id} = ${f.label}`).join('; ')}.`;
+
 function itemPrompt(item, extracted) {
+  return baseItemPrompt(item, extracted) + FEATURE_LINE;
+}
+function baseItemPrompt(item, extracted) {
   const base = `Title: ${item.title}\nLink: ${item.url || '-'}\nTags: ${(item.tags || []).join(', ') || '-'}\n` +
     `Disabilities: ${(item.disabilities || []).join(', ') || '-'}\n\nMember's text:\n${item.body || '-'}\n`;
   const doc = extracted ? `\nPaper text (may be truncated):\n${extracted.slice(0, 60000)}\n` : '';
@@ -80,8 +86,15 @@ async function summarizeOne(id) {
     const { rows } = await q(
       `SELECT i.*, f.extracted_text FROM items i LEFT JOIN files f ON f.item_id=i.id WHERE i.id=$1`, [id]);
     if (!rows[0]) return;
-    const summary = await callGemini(itemPrompt(rows[0], rows[0].extracted_text));
-    await q(`UPDATE items SET ai_summary=$2, ai_status='done' WHERE id=$1`, [id, summary]);
+    let summary = await callGemini(itemPrompt(rows[0], rows[0].extracted_text));
+    const m = summary.match(/\n?\**FEATURES:?\**:?\s*([^\n]*)\s*$/i);
+    let features = null;
+    if (m) {
+      summary = summary.slice(0, m.index).trim();
+      features = [...new Set(m[1].toLowerCase().split(/[^a-z]+/).filter((x) => FEATURE_IDS.includes(x)))];
+    }
+    if (features?.length && rows[0].features_auto) await q(`UPDATE items SET ai_summary=$2, ai_status='done', features=$3 WHERE id=$1`, [id, summary, features]);
+    else await q(`UPDATE items SET ai_summary=$2, ai_status='done' WHERE id=$1`, [id, summary]);
   } catch (e) {
     console.error('AI summary failed for item', id, e.message);
     await q(`UPDATE items SET ai_status='error' WHERE id=$1`, [id]).catch(() => {});

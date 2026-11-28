@@ -5,6 +5,8 @@ const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/ser
 const { z } = require('zod');
 const { q } = require('./db');
 const svc = require('./service');
+const { FEATURE_IDS } = require('./features');
+const featEnum = z.enum(FEATURE_IDS);
 
 const typeEnum = z.enum(['paper', 'idea', 'note', 'task']);
 const disEnum = z.enum(['mobility', 'visual', 'hearing', 'speech', 'cognitive', 'elderly', 'all']);
@@ -23,6 +25,7 @@ function fmtItem(i, full = false) {
   if (i.file_name) meta.push(`file: ${i.file_name}`);
   if (i.tags?.length) meta.push(`tags: ${i.tags.join(', ')}`);
   if (i.disabilities?.length) meta.push(`disabilities: ${i.disabilities.join(', ')}`);
+  if (i.features?.length) meta.push(`smart home features: ${i.features.join(', ')}`);
   const body = full ? i.body : (i.body || '').slice(0, 300);
   if (body) meta.push(`text: ${body}`);
   if (i.ai_summary) meta.push(`AI summary:\n${full ? i.ai_summary : i.ai_summary.slice(0, 500)}`);
@@ -59,11 +62,12 @@ function buildServer(user) {
       query: z.string().optional().describe('Keyword(s) to look for in title, text, tags and AI summary'),
       type: typeEnum.optional(),
       disability: disEnum.optional(),
+      feature: featEnum.optional().describe(`Smart home feature: ${FEATURE_IDS.join(', ')}`),
       status: z.string().optional(),
       limit: z.number().int().min(1).max(100).default(30),
     },
-  }, async ({ query, type, disability, status, limit }) => {
-    const rows = await svc.listItems({ search: query, type, disability, status, limit });
+  }, async ({ query, type, disability, feature, status, limit }) => {
+    const rows = await svc.listItems({ search: query, type, disability, feature, status, limit });
     return text(rows.length ? rows.map((i) => fmtItem(i)).join('\n\n') : 'No matching items.');
   });
 
@@ -98,6 +102,7 @@ function buildServer(user) {
       url: z.string().url().optional(),
       tags: z.array(z.string()).optional(),
       disabilities: z.array(disEnum).optional(),
+      features: z.array(featEnum).optional().describe('Smart home features this item is about'),
       status: z.string().optional().describe('paper: to-read|read|key · idea: proposed|discussing|accepted|rejected · task: todo|doing|done'),
       assignee_name: z.string().optional().describe('Task assignee (member name)'),
     },
@@ -121,6 +126,7 @@ function buildServer(user) {
       url: z.string().url().optional(),
       tags: z.array(z.string()).optional(),
       disabilities: z.array(disEnum).optional(),
+      features: z.array(featEnum).optional(),
       status: z.string().optional(),
     },
   }, async ({ id, ...rest }) => {

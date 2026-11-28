@@ -11,6 +11,7 @@ const { q, migrate } = require('./db');
 const svc = require('./service');
 const ai = require('./ai');
 const { mountMcp } = require('./mcp');
+const { publicFeatures } = require('./features');
 
 const PORT = process.env.PORT || 3000;
 const JWT_SECRET = process.env.JWT_SECRET || (() => {
@@ -99,7 +100,7 @@ app.post('/api/login', wrap(async (req, res) => {
 
 app.post('/api/logout', (req, res) => { res.clearCookie('token'); res.json({ ok: true }); });
 
-app.get('/api/me', auth, (req, res) => res.json({ ...publicUser(req.user), ai: ai.enabled(), live: !SERVERLESS, maxFileMb: MAX_FILE_MB }));
+app.get('/api/me', auth, (req, res) => res.json({ ...publicUser(req.user), ai: ai.enabled(), live: !SERVERLESS, maxFileMb: MAX_FILE_MB, features: publicFeatures }));
 
 // Cheap "anything new?" check used for polling (works everywhere, required on Vercel)
 app.get('/api/pulse', auth, wrap(async (req, res) => {
@@ -150,7 +151,7 @@ app.get('/api/items/:id', auth, wrap(async (req, res) => res.json(await svc.getI
 
 const parseBody = (req) => {
   const b = { ...req.body };
-  for (const k of ['tags', 'disabilities']) if (typeof b[k] === 'string' && b[k].startsWith('[')) b[k] = JSON.parse(b[k]);
+  for (const k of ['tags', 'disabilities', 'features']) if (typeof b[k] === 'string' && b[k].startsWith('[')) b[k] = JSON.parse(b[k]);
   return b;
 };
 app.post('/api/items', auth, upload.single('file'), wrap(async (req, res) =>
@@ -173,7 +174,10 @@ app.get('/api/items/:id/file', auth, wrap(async (req, res) => {
   const { rows } = await q(`SELECT f.mime, f.data, i.file_name FROM files f JOIN items i ON i.id=f.item_id WHERE f.item_id=$1`, [req.params.id]);
   if (!rows[0]) throw svc.httpErr(404, 'No file');
   res.setHeader('Content-Type', rows[0].mime);
-  res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(rows[0].file_name || 'file')}"`);
+  const name = rows[0].file_name || 'paper.pdf';
+  const ascii = name.replace(/[^\x20-\x7e]/g, '_').replace(/"/g, '');
+  res.setHeader('Content-Disposition', `${req.query.download ? 'attachment' : 'inline'}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`);
+  res.setHeader('Cache-Control', 'private, max-age=3600');
   res.send(rows[0].data);
 }));
 

@@ -77,6 +77,7 @@ function md(src) {
   if (list) out.push(`<ul>${list.join('')}</ul>`);
   return out.join('');
 }
+const FEAT = () => Object.fromEntries((state.me?.features || []).map((f) => [f.id, f.label]));
 const plain = (t, n = 220) => String(t || '').replace(/[*#`>_\-]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
 
 function toast(msg) {
@@ -202,12 +203,13 @@ function rowHtml(i) {
         <span>${TYPES[i.type].one}</span>${st}
         <span class="who">${avatar(i.author_name, i.author_color)}${esc(i.author_name || 'Team folder')}</span>
         ${i.assignee_name ? `<span>→ ${esc(i.assignee_name)}</span>` : ''}
+        ${(i.features || []).slice(0, 3).map((f) => `<span class="tag feat">${esc(FEAT()[f] || f)}</span>`).join('')}
         ${(i.disabilities || []).map((d) => `<span class="tag dis">${esc(DIS[d] || d)}</span>`).join('')}
-        ${(i.tags || []).slice(0, 4).map((t) => `<span class="tag">${esc(t)}</span>`).join('')}
+        ${(i.tags || []).slice(0, 3).map((t) => `<span class="tag">${esc(t)}</span>`).join('')}
         ${i.ai_status === 'pending' ? '<span class="ai-flag">AI summarizing…</span>' : ''}
       </span>
     </button>
-    <span class="side-info">${ago(i.updated_at)}<br>${i.votes ? `${i.votes} vote${i.votes > 1 ? 's' : ''}` : ''}${i.votes && i.comment_count ? ', ' : ''}${i.comment_count ? `${i.comment_count} comment${i.comment_count > 1 ? 's' : ''}` : ''}${i.file_name ? '<br>PDF attached' : ''}</span>
+    <span class="side-info">${ago(i.updated_at)}<br>${i.votes ? `${i.votes} vote${i.votes > 1 ? 's' : ''}` : ''}${i.votes && i.comment_count ? ', ' : ''}${i.comment_count ? `${i.comment_count} comment${i.comment_count > 1 ? 's' : ''}` : ''}${i.file_name ? `<br><a href="/api/items/${i.id}/file?download=1" download>Download PDF</a>` : ''}</span>
   </li>`;
 }
 function bindOpen(root = document) { $$('[data-open]', root).forEach((b) => { b.onclick = () => openItem(Number(b.dataset.open)); }); }
@@ -242,6 +244,7 @@ async function viewList(type) {
   const params = new URLSearchParams({ type });
   if (f.search) params.set('search', f.search);
   if (f.disability) params.set('disability', f.disability);
+  if (f.feature) params.set('feature', f.feature);
   if (f.status) params.set('status', f.status);
   const items = await api(`/api/items?${params}`);
   const sub = {
@@ -256,16 +259,18 @@ async function viewList(type) {
       <div class="filters" role="search">
         <label class="sr" for="q">Search ${TYPES[type].many.toLowerCase()}</label>
         <input class="search" id="q" type="search" placeholder="Search titles, text, summaries" value="${esc(f.search || '')}">
+        <select class="chip" id="ff" aria-label="Smart home feature"><option value="">All smart home features</option>${(state.me.features || []).map((x) => `<option value="${x.id}" ${f.feature === x.id ? 'selected' : ''}>${esc(x.label)}</option>`).join('')}</select>
         <select class="chip" id="fd" aria-label="Disability"><option value="">All disabilities</option>${Object.entries(DIS).map(([k, v]) => `<option value="${k}" ${f.disability === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
         ${TYPES[type].statuses.length ? `<select class="chip" id="fs" aria-label="Status"><option value="">Any status</option>${TYPES[type].statuses.map((st) => `<option value="${st}" ${f.status === st ? 'selected' : ''}>${STATUS_LABEL[st]}</option>`).join('')}</select>` : ''}
       </div><div id="listWrap"></div>`;
     let t;
     $('#q').oninput = (e) => { clearTimeout(t); t = setTimeout(() => { f.search = e.target.value.trim(); viewList(type); }, 250); };
     $('#fd').onchange = (e) => { f.disability = e.target.value; viewList(type); };
+    $('#ff').onchange = (e) => { f.feature = e.target.value; viewList(type); };
     if ($('#fs')) $('#fs').onchange = (e) => { f.status = e.target.value; viewList(type); };
     bindAdd();
   }
-  const filtered = f.search || f.disability || f.status;
+  const filtered = f.search || f.disability || f.feature || f.status;
   $('#listWrap').innerHTML = items.length ? `<ul class="list">${items.map(rowHtml).join('')}</ul>`
     : `<div class="empty"><p>${filtered ? 'Nothing matches these filters.' : `No ${TYPES[type].many.toLowerCase()} yet.`}</p>${filtered ? '' : `<button class="btn add-btn paving" data-add="${type}">Add the first one</button>`}</div>`;
   bindOpen($('#listWrap')); bindAdd();
@@ -408,7 +413,7 @@ async function openItem(id) {
   state.openId = id;
   let i;
   try { i = await api(`/api/items/${id}`); } catch (e) { toast(e.message); return; }
-  const canDelete = i.author_id === state.me.id || state.me.role === 'admin';
+  const canDelete = true; // every team member can delete
   const statuses = TYPES[i.type].statuses;
   const aiBlock = i.ai_summary
     ? `<div class="ai-panel"><h3>AI summary</h3><div class="prose">${md(i.ai_summary)}</div></div>`
@@ -421,6 +426,7 @@ async function openItem(id) {
     <div class="dlg-body">
       <div class="meta">
         ${i.assignee_name ? `<span>Assigned to ${esc(i.assignee_name)}</span>` : ''}${i.due_date ? `<span>Due ${new Date(i.due_date).toLocaleDateString()}</span>` : ''}
+        ${(i.features || []).map((x) => `<span class="tag feat">${esc(FEAT()[x] || x)}</span>`).join('')}
         ${(i.disabilities || []).map((x) => `<span class="tag dis">${esc(DIS[x] || x)}</span>`).join('')}
         ${(i.tags || []).map((t) => `<span class="tag">${esc(t)}</span>`).join('')}
       </div>
@@ -428,7 +434,7 @@ async function openItem(id) {
         ${statuses.length ? `<label class="sr" for="stSel">Status</label><select class="chip" id="stSel">${statuses.map((s) => `<option value="${s}" ${s === i.status ? 'selected' : ''}>${STATUS_LABEL[s]}</option>`).join('')}</select>` : ''}
         <button class="btn ghost small" id="voteBtn" aria-pressed="${i.my_vote}">${i.my_vote ? 'Voted' : 'Vote'} (${i.votes})</button>
         ${i.url ? `<a class="btn ghost small" href="${esc(i.url)}" target="_blank" rel="noopener">Open link</a>` : ''}
-        ${i.file_name ? `<a class="btn ghost small" href="/api/items/${i.id}/file" target="_blank" rel="noopener">Open ${esc(i.file_name.length > 28 ? i.file_name.slice(0, 25) + '…' : i.file_name)}</a>` : ''}
+        ${i.file_name ? `<a class="btn small" href="/api/items/${i.id}/file?download=1" download="${esc(i.file_name)}">Download PDF</a><a class="btn ghost small" href="/api/items/${i.id}/file" target="_blank" rel="noopener">Open PDF</a>` : ''}
         <button class="btn ghost small" id="editBtn">Edit</button>
         ${state.me.ai ? '<button class="btn ghost small" id="aiBtn">Summarize again</button>' : ''}
         ${canDelete ? '<button class="btn danger small" id="delBtn">Delete</button>' : ''}
@@ -448,7 +454,7 @@ async function openItem(id) {
   if ($('#aiBtn', d)) $('#aiBtn', d).onclick = async () => { await api(`/api/items/${id}/resummarize`, { method: 'POST' }); toast('Summarizing… this updates by itself'); openItem(id); };
   if ($('#delBtn', d)) {
     $('#delBtn', d).onclick = async () => {
-      if (!confirm(`Delete “${i.title}” for everyone?`)) return;
+      if (!confirm(`Delete “${i.title}” for the whole team? This can't be undone.`)) return;
       await api(`/api/items/${id}`, { method: 'DELETE' }); d.close(); toast('Deleted');
     };
   }
@@ -478,8 +484,11 @@ function openForm(type, item) {
       ${statuses.length ? `<label>Status<select name="status">${statuses.map((s) => `<option value="${s}" ${s === it.status ? 'selected' : ''}>${STATUS_LABEL[s]}</option>`).join('')}</select></label>` : ''}
       <fieldset><legend>Which disabilities does it relate to?</legend><div class="filters" style="margin:0">
         ${Object.entries(DIS).map(([k, v]) => `<button type="button" class="chip" data-dis="${k}" aria-pressed="${(it.disabilities || []).includes(k)}">${v}</button>`).join('')}</div></fieldset>
+      <fieldset><legend>Which smart home features is it about?<span class="hint" style="display:block;font-weight:400">${editing ? 'Ticked ones were picked by the AI or a teammate. Adjust them if needed.' : 'Leave empty and the AI picks them for you.'}</span></legend><div class="filters" style="margin:0">
+        ${(state.me.features || []).map((x) => `<button type="button" class="chip" data-feat="${x.id}" aria-pressed="${(it.features || []).includes(x.id)}">${esc(x.label)}</button>`).join('')}</div></fieldset>
       <label>Tags<span class="hint">Comma separated, e.g. fall detection, CNN, dataset</span><input type="text" name="tags" value="${esc((it.tags || []).join(', '))}"></label>`;
-    $$('[data-dis]', d).forEach((b) => { b.onclick = () => b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') !== 'true'); });
+    $$('[data-dis], [data-feat]', d).forEach((b) => { b.onclick = () => { b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') !== 'true'); if (b.dataset.feat) d.dataset.featTouched = '1'; }; });
+    delete d.dataset.featTouched;
   };
   d.innerHTML = `
     <div class="dlg-head"><h2 id="dlgTitle">${editing ? `Edit ${TYPES[type].one.toLowerCase()}` : 'Add to the hub'}</h2><button class="x" aria-label="Close" id="dlgClose">×</button></div>
@@ -510,6 +519,9 @@ function openForm(type, item) {
     if (form.due_date) fd.set('due_date', form.due_date.value);
     fd.set('tags', JSON.stringify(form.tags.value.split(',').map((s) => s.trim()).filter(Boolean)));
     fd.set('disabilities', JSON.stringify($$('[data-dis][aria-pressed=true]', d).map((b) => b.dataset.dis)));
+    const picked = $$('[data-feat][aria-pressed=true]', d).map((b) => b.dataset.feat);
+    // only send features when the member picked some (or cleared their own picks), so AI tags aren't wiped
+    if (d.dataset.featTouched) fd.set('features', JSON.stringify(picked));
     const file = form.file?.files[0];
     if (file && file.size > (state.me.maxFileMb || 20) * 1024 * 1024) {
       $('#formErr', d).textContent = `That PDF is ${(file.size / 1048576).toFixed(1)} MB; the limit is ${state.me.maxFileMb} MB. Add the link instead, or compress the PDF.`;

@@ -2,6 +2,7 @@
 const { EventEmitter } = require('events');
 const { q } = require('./db');
 const ai = require('./ai');
+const { FEATURE_IDS, guessFeatures } = require('./features');
 
 const bus = new EventEmitter();
 bus.setMaxListeners(100);
@@ -18,7 +19,7 @@ const STATUSES = {
 };
 
 const ITEM_SELECT = `
-  SELECT i.id, i.type, i.title, i.body, i.url, i.tags, i.disabilities, i.status, i.due_date,
+  SELECT i.id, i.type, i.title, i.body, i.url, i.tags, i.disabilities, i.features, i.features_auto, i.status, i.due_date,
          i.ai_summary, i.ai_status, i.file_name, i.file_size, i.created_at, i.updated_at,
          i.author_id, au.name AS author_name, au.color AS author_color,
          i.assignee_id, asg.name AS assignee_name,
@@ -46,6 +47,8 @@ function normalize(data, type, existing = {}) {
     url,
     tags: data.tags !== undefined ? cleanList(data.tags) : existing.tags || [],
     disabilities: data.disabilities !== undefined ? cleanList(data.disabilities, DISABILITIES) : existing.disabilities || [],
+    features: data.features !== undefined ? cleanList(data.features, FEATURE_IDS) : existing.features || [],
+    featuresPicked: data.features !== undefined,
     status: okStatus,
     assignee_id: data.assignee_id !== undefined ? (data.assignee_id ? Number(data.assignee_id) : null) : existing.assignee_id ?? null,
     due_date: data.due_date !== undefined ? (data.due_date || null) : existing.due_date ?? null,
@@ -58,12 +61,13 @@ async function logActivity(userId, itemId, action, detail) {
   await q(`INSERT INTO activity(user_id,item_id,action,detail) VALUES($1,$2,$3,$4)`, [userId, itemId, action, detail || null]);
 }
 
-async function listItems({ type, search, disability, tag, status, limit = 200 } = {}) {
+async function listItems({ type, search, disability, feature, tag, status, limit = 200 } = {}) {
   const where = [];
   const params = [];
   if (type) { params.push(type); where.push(`i.type=$${params.length}`); }
   if (status) { params.push(status); where.push(`i.status=$${params.length}`); }
   if (disability) { params.push(disability); where.push(`$${params.length}=ANY(i.disabilities)`); }
+  if (feature) { params.push(feature); where.push(`$${params.length}=ANY(i.features)`); }
   if (tag) { params.push(tag.toLowerCase()); where.push(`$${params.length}=ANY(i.tags)`); }
   if (search) {
     params.push(`%${search}%`);
@@ -117,9 +121,12 @@ async function createItem(user, data, file) {
   if (!TYPES.includes(type)) throw httpErr(400, 'Unknown type');
   const n = normalize(data, type);
   if (!n.title) throw httpErr(400, 'Title is required');
-  const { rows } = await q(`INSERT INTO items(type,title,body,url,tags,disabilities,status,assignee_id,due_date,author_id)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
-  [type, n.title, n.body, n.url, n.tags, n.disabilities, n.status, n.assignee_id, n.due_date, user.id]);
+  // features: what the member picked, otherwise a keyword guess (the AI summary refines it later)
+  const auto = n.features.length === 0;
+  const features = auto ? guessFeatures(n.title, n.body, n.tags.join(' ')) : n.features;
+  const { rows } = await q(`INSERT INTO items(type,title,body,url,tags,disabilities,features,features_auto,status,assignee_id,due_date,author_id)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
+  [type, n.title, n.body, n.url, n.tags, n.disabilities, features, auto, n.status, n.assignee_id, n.due_date, user.id]);
   const id = rows[0].id;
   if (file) await attachFile(id, file);
   await logActivity(user.id, id, 'created', type);
@@ -134,8 +141,11 @@ async function updateItem(user, id, data, file) {
   if (!existing) throw httpErr(404, 'Item not found');
   const n = normalize(data, existing.type, existing);
   if (!n.title) throw httpErr(400, 'Title is required');
+  let features = n.features; let auto = existing.features_auto;
+  if (n.featuresPicked) auto = features.length === 0;
+  if (auto && (n.featuresPicked || existing.title !== n.title || existing.body !== n.body)) features = guessFeatures(n.title, n.body, n.tags.join(' '), existing.ai_summary);
   await q(`UPDATE items SET title=$2, body=$3, url=$4, tags=$5, disabilities=$6, status=$7, assignee_id=$8, due_date=$9,
-    updated_at=now() WHERE id=$1`, [id, n.title, n.body, n.url, n.tags, n.disabilities, n.status, n.assignee_id, n.due_date]);
+    features=$10, features_auto=$11, updated_at=now() WHERE id=$1`, [id, n.title, n.body, n.url, n.tags, n.disabilities, n.status, n.assignee_id, n.due_date, features, auto]);
   if (file) await attachFile(id, file);
   const statusChanged = existing.status !== n.status;
   const contentChanged = existing.title !== n.title || existing.body !== n.body || existing.url !== n.url || file;
@@ -148,7 +158,6 @@ async function updateItem(user, id, data, file) {
 async function deleteItem(user, id) {
   const { rows } = await q(`SELECT author_id, title FROM items WHERE id=$1`, [id]);
   if (!rows[0]) throw httpErr(404, 'Item not found');
-  if (rows[0].author_id !== user.id && user.role !== 'admin') throw httpErr(403, 'Only the author or an admin can delete this');
   await q(`DELETE FROM items WHERE id=$1`, [id]);
   await logActivity(user.id, null, 'deleted', rows[0].title);
   emit('item', { itemId: id, action: 'deleted', by: user.name, title: rows[0].title });

@@ -47,6 +47,8 @@ CREATE TABLE IF NOT EXISTS items (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE items ADD COLUMN IF NOT EXISTS features TEXT[] NOT NULL DEFAULT '{}';
+ALTER TABLE items ADD COLUMN IF NOT EXISTS features_auto BOOLEAN NOT NULL DEFAULT true;
 CREATE INDEX IF NOT EXISTS items_type_idx ON items(type);
 CREATE INDEX IF NOT EXISTS items_updated_idx ON items(updated_at DESC);
 
@@ -99,6 +101,13 @@ CREATE TABLE IF NOT EXISTS digests (
 
 async function migrate() {
   await pool.query(SCHEMA);
+  // Tag older items with smart home features (keyword guess) if nobody has tagged them yet
+  const { guessFeatures } = require('./features');
+  const { rows } = await pool.query(`SELECT id, title, body, tags, ai_summary FROM items WHERE features = '{}' AND features_auto`);
+  for (const r of rows) {
+    const f = guessFeatures(r.title, r.body, (r.tags || []).join(' '), r.ai_summary);
+    if (f.length) await pool.query(`UPDATE items SET features=$2 WHERE id=$1`, [r.id, f]);
+  }
 }
 
 const q = (text, params) => pool.query(text, params);

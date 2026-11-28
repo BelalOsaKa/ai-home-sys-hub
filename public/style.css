@@ -122,6 +122,8 @@ select.chip { padding-right: 8px; }
 .avatar.big { width: 40px; height: 40px; font-size: 1rem; }
 .tag { background: #e6eeec; border-radius: 4px; padding: 1px 7px; font-size: .8rem; color: var(--ink); }
 .tag.dis { background: #fff4cf; }
+.tag.feat { background: #dfeefb; color: #1e4f80; }
+.row .side-info a { font-weight: 700; }
 .status { font-weight: 700; font-size: .8rem; border: 1.5px solid currentColor; border-radius: 4px; padding: 0 6px; }
 .status.done, .status.accepted, .status.key { color: var(--ok); }
 .status.rejected { color: var(--task); }
